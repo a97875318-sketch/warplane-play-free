@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Nebula Overlord: Balanced HP Edition</title>
+    <style>
+        :root { --neon: #00f2ff; --gold: #ffcc00; --boss: #ff0044; }
+        body { margin: 0; background: #000; overflow: hidden; font-family: sans-serif; touch-action: none; color: white; }
+        canvas { display: block; }
+        #hud { position: absolute; top: 10px; width: 100%; display: flex; justify-content: space-around; pointer-events: none; z-index: 100; }
+        .stat { background: rgba(0,0,0,0.8); padding: 5px 12px; border: 1px solid var(--neon); border-radius: 10px; }
+        #pause-btn { position: absolute; left: 15px; top: 70px; width: 50px; height: 50px; background: rgba(0,242,255,0.2); border: 2px solid var(--neon); color: white; border-radius: 50%; z-index: 2000; cursor: pointer; }
+        #boss-ui { position: absolute; top: 15px; left: 50%; transform: translateX(-50%); width: 60%; display: none; z-index: 100; }
+        #hp-bar { width: 100%; height: 10px; background: #200; border-radius: 5px; border: 1px solid var(--boss); overflow: hidden; }
+        #hp-fill { width: 100%; height: 100%; background: var(--boss); transition: width 0.1s; }
+        #shop { position: absolute; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; align-items: center; z-index: 3000; padding: 20px; }
+        .scroll-area { width: 100%; flex: 1; overflow-y: auto; padding: 10px; border: 1px solid #333; border-radius: 10px; touch-action: pan-y !important; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 15px; padding-bottom: 50px; }
+        .card { background: #0a0a0a; border: 1px solid #444; padding: 10px; text-align: center; border-radius: 12px; }
+        .buy-btn { width: 100%; margin-top: 8px; padding: 10px; background: var(--neon); border: none; font-weight: bold; border-radius: 8px; cursor: pointer; }
+        .equipped { background: #333 !important; color: #777; }
+        .btn-main { padding: 15px 40px; background: transparent; border: 2px solid var(--neon); color: var(--neon); border-radius: 30px; cursor: pointer; font-size: 20px; margin-top:15px; }
+    </style>
+</head>
+<body>
+
+<div id="hud">
+    <div class="stat">💰 <span id="score-txt">0</span></div>
+    <div class="stat">❤️ <span id="hp-txt">100</span></div>
+    <div class="stat">👾 <span id="st-txt">1/30</span></div>
+</div>
+
+<div id="boss-ui"><div id="hp-bar"><div id="hp-fill"></div></div></div>
+<button id="pause-btn" onclick="togglePause(event)">II</button>
+
+<div id="shop">
+    <h2 style="color:var(--gold)">الرصيد: <span id="shop-score">0</span></h2>
+    <div class="scroll-area">
+        <h3 style="color:var(--neon)">المركبات (فرق الصحة 90)</h3>
+        <div id="ships-grid" class="grid"></div>
+        <h3 style="color:var(--neon)">الأسلحة المطورة</h3>
+        <div id="wp-grid" class="grid"></div>
+    </div>
+    <button class="btn-main" onclick="nextLevel()">هجوم! ⚔️</button>
+</div>
+
+<div id="overlay" style="position:absolute; inset:0; background:#000; display:flex; flex-direction:column; justify-content:center; align-items:center; z-index:4000;">
+    <h1 style="color:var(--neon);">NEBULA: BALANCED</h1>
+    <button class="btn-main" onclick="startGame()">ابدأ اللعب</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+
+    let score = 0, hp = 100, stage = 1, gameActive = false, paused = false, frame = 0;
+    let bullets = [], enemies = [], items = [], boss = null;
+    let playerX = canvas.width/2, playerY = canvas.height-100, shieldTimer = 0;
+
+    // تعديل الصحة: الفرق 90 نقطة بالضبط بين كل مركبة
+    const shipDesigns = Array.from({length:13}, (_, i) => ({
+        id:i, name:`مركبة S-${i+1}`, price:i*2000, color:`hsl(${i*30}, 100%, 50%)`, 
+        type: ["tri", "square", "dual", "wing", "bolt", "war", "dragon", "void", "galaxy", "omega", "king", "final", "god"][i],
+        hp: 100 + (i * 90) // 100, 190, 280, 370... الخ
+    }));
+
+    const wpDesigns = Array.from({length:13}, (_, i) => ({
+        id:i, name:`سلاح W-${i+1}`, price:i*1500, color:`hsl(${160+i*30}, 100%, 50%)`, 
+        mode: ["single", "dual", "wide", "triple", "ball", "heavy", "spread", "beam", "star", "nova", "vortex", "pulse", "god"][i],
+        power: 1 + (i*6)
+    }));
+
+    let currentShip = shipDesigns[0];
+    let currentWp = wpDesigns[0];
+
+    function togglePause(e) { if(e) e.stopPropagation(); paused = !paused; document.getElementById('pause-btn').innerText = paused ? "►" : "II"; if(!paused) animate(); }
+    
+    function buy(e, type, id, price) {
+        e.stopPropagation();
+        if(score >= price) {
+            score -= price;
+            if(type === 'ship') { currentShip = shipDesigns[id]; hp = currentShip.hp; }
+            else { currentWp = wpDesigns[id]; }
+            updateHUD(); initShop();
+        }
+    }
+
+    function initShop() {
+        document.getElementById('shop-score').innerText = score;
+        const sg = document.getElementById('ships-grid'), wg = document.getElementById('wp-grid');
+        sg.innerHTML = wg.innerHTML = '';
+        shipDesigns.forEach(s => {
+            let eq = currentShip.id === s.id;
+            sg.innerHTML += `<div class="card"><b>${s.name}</b><br>HP: ${s.hp}<br>${s.price} P<button class="buy-btn ${eq?'equipped':''}" onclick="buy(event,'ship',${s.id},${s.price})">${eq?'مجهزة':'شراء'}</button></div>`;
+        });
+        wpDesigns.forEach(w => {
+            let eq = currentWp.id === w.id;
+            wg.innerHTML += `<div class="card"><b>${w.name}</b><br>${w.price} P<button class="buy-btn ${eq?'equipped':''}" onclick="buy(event,'wp',${w.id},${w.price})">${eq?'مجهز':'شراء'}</button></div>`;
+        });
+    }
+
+    const bossDesigns = Array.from({length:30}, (_, i) => {
+        let sN = i + 1; let c = `hsl(${sN*123}, 100%, 50%)`;
+        if(sN === 1) return {id:i, type:"jet", r:80, c:c, name:"Jet"};
+        if(sN === 2) return {id:i, type:"cloud", r:90, c:c, name:"Cloud"};
+        if(sN === 3) return {id:i, type:"fly", r:70, c:c, name:"Fly"};
+        return {id:i, type:"geometric", r:70+(sN*3), c:c, name:`Boss ${sN}`};
+    });
+
+    function bossShooting() {
+        if(!boss) return;
+        let speed = 5 + (stage / 4);
+        let cooldown = Math.max(12, 50 - stage);
+        if(frame % cooldown === 0) {
+            let d = boss.design;
+            if(d.type === "jet") { bullets.push({x: boss.x-20, y: boss.y+30, vy: speed, vx: 0, r: 8, color: '#f00', f: false}); bullets.push({x: boss.x+20, y: boss.y+30, vy: speed, vx: 0, r: 8, color: '#f00', f: false}); }
+            else if(d.type === "cloud") { for(let i=0; i<4; i++) bullets.push({x: boss.x-40+(Math.random()*80), y: boss.y, vy: speed*0.8, vx: 0, r: 7, color: 'white', f: false}); }
+            else { for(let i=0; i<Math.min(stage, 6); i++) { let a = Math.random()*Math.PI; bullets.push({x: boss.x, y: boss.y, vy: Math.sin(a)*speed, vx: Math.cos(a)*speed, r: 7, color: boss.color, f: false}); } }
+        }
+    }
+
+    function animate() {
+        if(!gameActive || paused) return;
+        ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(0,0,canvas.width, canvas.height);
+        
+        ctx.save(); ctx.translate(playerX, playerY);
+        ctx.strokeStyle = currentShip.color; ctx.lineWidth = 4; ctx.beginPath();
+        if(currentShip.type === "tri") { ctx.moveTo(0,-25); ctx.lineTo(-20,20); ctx.lineTo(20,20); }
+        else if(currentShip.type === "square") { ctx.rect(-20,-20,40,40); }
+        else { ctx.arc(0,0,25,0,Math.PI*2); ctx.moveTo(-20,0); ctx.lineTo(20,0); }
+        ctx.closePath(); ctx.stroke();
+        if(shieldTimer > 0) { ctx.beginPath(); ctx.arc(0,0,50,0,Math.PI*2); ctx.strokeStyle="#0f8"; ctx.stroke(); shieldTimer--; }
+        ctx.restore();
+
+        if(frame % 10 === 0) {
+            let p = currentWp.power, c = currentWp.color;
+            if(currentWp.mode === "single") bullets.push({x:playerX, y:playerY-30, vy:-15, r:8, color:c, f:true, p:p});
+            else if(currentWp.mode === "dual") { bullets.push({x:playerX-15, y:playerY, vy:-15, r:6, color:c, f:true, p:p}); bullets.push({x:playerX+15, y:playerY, vy:-15, r:6, color:c, f:true, p:p}); }
+            else { bullets.push({x:playerX, y:playerY-30, vy:-15, vx:Math.sin(frame)*2, r:9, color:c, f:true, p:p}); }
+        }
+
+        if(!boss) {
+            if(frame % 45 === 0) enemies.push({t:'star', x:Math.random()*canvas.width, y:-20, r:15, c:'#ffcc00'});
+            if(frame % 65 === 0) enemies.push({t:'enemy', x:Math.random()*canvas.width, y:-20, r:18, c:'#f04'});
+            if(frame % 1500 === 0) items.push({x: Math.random()*canvas.width, y: -20}); 
+            if(score >= stage * 2300) {
+                let d = bossDesigns[stage-1];
+                let hpB = Math.floor(1800 * Math.pow(stage, 1.35));
+                boss = { x: canvas.width/2, y: -150, r: d.r, hp: hpB, max: hpB, color: d.c, design: d };
+                document.getElementById('boss-ui').style.display = 'block';
+            }
+        } else {
+            ctx.save(); ctx.translate(boss.x, boss.y); ctx.strokeStyle = boss.color; ctx.lineWidth = 5; ctx.beginPath();
+            if(boss.design.type === "jet") { ctx.moveTo(0,-40); ctx.lineTo(-70,20); ctx.lineTo(70,20); ctx.closePath(); }
+            else if(boss.design.type === "cloud") { for(let i=0; i<6; i++) { ctx.rotate(Math.PI/3); ctx.arc(boss.r/2, 0, boss.r/2, 0, Math.PI*2); } }
+            else { let s = 5+(stage%5); for(let i=0; i<=s; i++){ let r=boss.r*(i%2===0?1:0.6); let a=(i/s)*Math.PI*2+frame*0.02; ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r); } ctx.closePath(); }
+            ctx.stroke(); ctx.restore();
+
+            boss.y < 150 ? boss.y += 1.5 : boss.x = canvas.width/2 + Math.sin(frame*0.02)*(canvas.width/3);
+            document.getElementById('hp-fill').style.width = (boss.hp/boss.max)*100+"%";
+            bossShooting();
+        }
+
+        bullets.forEach((b, i) => {
+            b.y += b.vy; b.x += (b.vx || 0);
+            ctx.fillStyle = b.color; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2); ctx.fill();
+            if(b.f && boss && Math.hypot(b.x-boss.x, b.y-boss.y) < boss.r + 20) {
+                boss.hp -= (10 * b.p); bullets.splice(i, 1);
+                if(boss.hp <= 0) { boss=null; document.getElementById('boss-ui').style.display='none'; openShop(); }
+            } else if(!b.f && Math.hypot(b.x-playerX, b.y-playerY) < 25) {
+                if(shieldTimer <= 0) { hp -= 15; updateHUD(); if(hp <= 0) location.reload(); }
+                bullets.splice(i, 1);
+            }
+            if(b.y < -50 || b.y > canvas.height+50) bullets.splice(i, 1);
+        });
+
+        enemies.forEach((en, i) => {
+            en.y += 4; ctx.fillStyle = en.c; ctx.beginPath(); ctx.arc(en.x, en.y, en.r, 0, Math.PI*2); ctx.fill();
+            if(Math.hypot(playerX-en.x, playerY-en.y) < 35) { if(en.t==='star') score+=50; else if(shieldTimer <= 0) hp-=20; updateHUD(); enemies.splice(i, 1); }
+        });
+        frame++; requestAnimationFrame(animate);
+    }
+
+    function startGame() { document.getElementById('overlay').style.display='none'; gameActive=true; animate(); }
+    function openShop() { gameActive = false; document.getElementById('shop').style.display = 'flex'; initShop(); }
+    function nextLevel() { stage++; document.getElementById('shop').style.display = 'none'; gameActive = true; animate(); }
+    function updateHUD() { document.getElementById('score-txt').innerText = score; document.getElementById('hp-txt').innerText = Math.max(0, Math.floor(hp)); document.getElementById('st-txt').innerText = stage + "/30"; }
+
+    function handleMove(e) {
+        if(paused || !gameActive || document.getElementById('shop').style.display === 'flex') return;
+        let x = (e.clientX || e.touches?.[0]?.clientX) || playerX;
+        let y = (e.clientY || e.touches?.[0]?.clientY) || playerY;
+        playerX = x; playerY = y - 40;
+    }
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('touchmove', (e) => { if(document.getElementById('shop').style.display !== 'flex') e.preventDefault(); handleMove(e); }, {passive: false});
+</script>
+</body>
+</html>
